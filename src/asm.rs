@@ -199,6 +199,26 @@ fn reg_name(name: &str) -> Option<Tok> {
 
 // ---------------------------------------------------------------- parsing
 
+/// Replaces `.eqv` names, including names used by other `.eqv` values. `active` holds the
+/// names being replaced, to report a cycle instead of recursing forever.
+fn substitute<'a>(t: &'a [Tok], eqv: &'a HashMap<String, Vec<Tok>>, active: &mut Vec<&'a str>) -> Res<Vec<Tok>> {
+    let mut out = Vec::new();
+    for tok in t {
+        match tok {
+            Tok::Ident(s) if eqv.contains_key(s) => {
+                if active.contains(&s.as_str()) {
+                    return Err(format!(".eqv \"{s}\" is defined in terms of itself"));
+                }
+                active.push(s);
+                out.extend(substitute(&eqv[s], eqv, active)?);
+                active.pop();
+            }
+            _ => out.push(tok.clone()),
+        }
+    }
+    Ok(out)
+}
+
 fn parse(mut t: Vec<Tok>, eqv: &mut HashMap<String, Vec<Tok>>) -> Res<(Vec<String>, Kind)> {
     if let Some(Tok::Ident(d)) = t.first()
         && d == ".eqv" {
@@ -207,13 +227,7 @@ fn parse(mut t: Vec<Tok>, eqv: &mut HashMap<String, Vec<Tok>>) -> Res<(Vec<Strin
             return Ok((vec![], Kind::Empty));
         }
     if !eqv.is_empty() {
-        t = t
-            .into_iter()
-            .flat_map(|tok| match &tok {
-                Tok::Ident(s) if eqv.contains_key(s) => eqv[s].clone(),
-                _ => vec![tok],
-            })
-            .collect();
+        t = substitute(&t, eqv, &mut Vec::new())?;
     }
 
     let mut labels = Vec::new();
