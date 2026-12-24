@@ -41,7 +41,7 @@ fn main() -> ExitCode {
         }
     }
     let Some(file) = file else { return usage() };
-    let src = match std::fs::read_to_string(&file) {
+    let src = match asm::read_source(&file) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("rmars: {file}: {e}");
