@@ -52,6 +52,8 @@ enum Kind {
     Empty,
     Dir(String, Vec<Arg>),
     Ins(String, Vec<Op>),
+    /// A data line that starts with a value: more values for the last data directive.
+    More(Vec<Arg>),
 }
 
 struct Stmt {
@@ -92,6 +94,7 @@ pub fn assemble(src: &str, file: &str) -> Result<Program, Vec<String>> {
         data_pc: DATA_BASE,
         in_text: true,
         text_end: TEXT_BASE,
+        last_data: None,
         errors,
     };
     a.pass(&stmts, file);
@@ -257,40 +260,18 @@ fn parse(mut t: Vec<Tok>, eqv: &mut HashMap<String, Vec<Tok>>) -> Res<(Vec<Strin
         i += 2;
     }
     let Some(head) = t.get(i) else { return Ok((labels, Kind::Empty)) };
-    let Tok::Ident(name) = head else { return Err("expected instruction or directive".into()) };
+    let Tok::Ident(name) = head else { return Ok((labels, Kind::More(dir_args(&t, i)?))) };
     let name = name.to_lowercase();
     i += 1;
+    if name.starts_with('.') {
+        return Ok((labels, Kind::Dir(name, dir_args(&t, i)?)));
+    }
 
     let comma = |i: &mut usize| {
         if t.get(*i) == Some(&Tok::Sym(',')) {
             *i += 1;
         }
     };
-    if name.starts_with('.') {
-        let mut args = Vec::new();
-        while i < t.len() {
-            args.push(match &t[i..] {
-                [Tok::Str(s), ..] => {
-                    i += 1;
-                    Arg::Str(s.clone())
-                }
-                [Tok::Float(f), ..] => {
-                    i += 1;
-                    Arg::Float(*f, repeat(&t, &mut i)?)
-                }
-                [Tok::Sym('-'), Tok::Float(f), ..] => {
-                    i += 2;
-                    Arg::Float(-f, repeat(&t, &mut i)?)
-                }
-                _ => {
-                    let e = expr(&t, &mut i)?;
-                    Arg::Val(e, repeat(&t, &mut i)?)
-                }
-            });
-            comma(&mut i);
-        }
-        return Ok((labels, Kind::Dir(name, args)));
-    }
 
     let mut ops = Vec::new();
     while i < t.len() {
@@ -316,6 +297,35 @@ fn parse(mut t: Vec<Tok>, eqv: &mut HashMap<String, Vec<Tok>>) -> Res<(Vec<Strin
         comma(&mut i);
     }
     Ok((labels, Kind::Ins(name, ops)))
+}
+
+/// Parses a directive's values, from `t[i]` to the end of the line.
+fn dir_args(t: &[Tok], mut i: usize) -> Res<Vec<Arg>> {
+    let mut args = Vec::new();
+    while i < t.len() {
+        args.push(match &t[i..] {
+            [Tok::Str(s), ..] => {
+                i += 1;
+                Arg::Str(s.clone())
+            }
+            [Tok::Float(f), ..] => {
+                i += 1;
+                Arg::Float(*f, repeat(t, &mut i)?)
+            }
+            [Tok::Sym('-'), Tok::Float(f), ..] => {
+                i += 2;
+                Arg::Float(-f, repeat(t, &mut i)?)
+            }
+            _ => {
+                let e = expr(t, &mut i)?;
+                Arg::Val(e, repeat(t, &mut i)?)
+            }
+        });
+        if t.get(i) == Some(&Tok::Sym(',')) {
+            i += 1;
+        }
+    }
+    Ok(args)
 }
 
 /// Parses the `:count` after a directive's value; 1 when there is none.
@@ -398,6 +408,8 @@ struct Asm {
     data_pc: u32,
     in_text: bool,
     text_end: u32,
+    /// The data directive that a line starting with a value continues, as in MARS.
+    last_data: Option<String>,
     errors: Vec<String>,
 }
 
@@ -417,6 +429,7 @@ impl Asm {
         self.text_pc = TEXT_BASE;
         self.data_pc = DATA_BASE;
         self.in_text = true;
+        self.last_data = None;
         let mut pending: Vec<String> = Vec::new();
         for s in stmts {
             pending.extend(s.labels.iter().cloned());
@@ -477,10 +490,16 @@ impl Asm {
                 Ok(())
             }
             Kind::Dir(d, args) => self.dir(d, args, pending),
+            Kind::More(args) => match self.last_data.clone() {
+                Some(d) if !self.in_text => self.dir(&d, args, pending),
+                _ => Err("expected instruction or directive".into()),
+            },
         }
     }
 
     fn dir(&mut self, d: &str, args: &[Arg], pending: &mut Vec<String>) -> Res<()> {
+        let values = [".byte", ".half", ".word", ".float", ".double", ".ascii", ".asciiz"];
+        self.last_data = values.contains(&d).then(|| d.to_string());
         let (align, size) = match d {
             ".byte" | ".ascii" | ".asciiz" | ".space" => (1, 1),
             ".half" => (2, 2),
