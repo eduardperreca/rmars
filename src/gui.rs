@@ -798,7 +798,7 @@ impl App {
             Pending::Open(path) => {
                 let path = path.or_else(|| rfd::FileDialog::new().add_filter("MIPS assembly", &["asm", "s"]).pick_file());
                 let Some(path) = path else { return };
-                match std::fs::read_to_string(&path) {
+                match asm::read_source(&path) {
                     Ok(s) => {
                         self.source = s.replace("\r\n", "\n").replace('\t', "        ");
                         self.path = Some(path);
