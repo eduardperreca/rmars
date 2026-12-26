@@ -43,7 +43,7 @@ enum Op {
 #[derive(Debug)]
 enum Arg {
     Str(Vec<u8>),
-    Float(f64),
+    Float(f64, u32),
     Val(Expr, u32), // value, repeat count (`.word 0:10`)
 }
 
@@ -132,7 +132,15 @@ fn lex(line: &str) -> Res<Vec<Tok>> {
                 i = j;
             }
             b'0'..=b'9' => {
-                let j = word_end(i);
+                let mut j = word_end(i);
+                // The sign of an exponent belongs to the number (1.5e-3), but 0x1e-3 is a subtraction.
+                if !matches!(line.get(i..i + 2), Some("0x" | "0X"))
+                    && matches!(b[j - 1], b'e' | b'E')
+                    && matches!(b.get(j), Some(b'+' | b'-'))
+                    && b.get(j + 1).is_some_and(u8::is_ascii_digit)
+                {
+                    j = word_end(j + 1);
+                }
                 let w = &line[i..j];
                 out.push(if let Some(h) = w.strip_prefix("0x").or(w.strip_prefix("0X")) {
                     Tok::Int(u64::from_str_radix(h, 16).map_err(|_| format!("bad number {w}"))? as i64)
@@ -242,24 +250,15 @@ fn parse(mut t: Vec<Tok>, eqv: &mut HashMap<String, Vec<Tok>>) -> Res<(Vec<Strin
                 }
                 [Tok::Float(f), ..] => {
                     i += 1;
-                    Arg::Float(*f)
+                    Arg::Float(*f, repeat(&t, &mut i)?)
                 }
                 [Tok::Sym('-'), Tok::Float(f), ..] => {
                     i += 2;
-                    Arg::Float(-f)
+                    Arg::Float(-f, repeat(&t, &mut i)?)
                 }
                 _ => {
                     let e = expr(&t, &mut i)?;
-                    let mut count = 1;
-                    if t.get(i) == Some(&Tok::Sym(':')) {
-                        i += 1;
-                        let n = expr(&t, &mut i)?;
-                        count = match n.sym {
-                            None if n.off > 0 && n.off <= 1 << 24 => n.off as u32,
-                            _ => return Err("repeat count must be a positive constant".into()),
-                        };
-                    }
-                    Arg::Val(e, count)
+                    Arg::Val(e, repeat(&t, &mut i)?)
                 }
             });
             comma(&mut i);
@@ -291,6 +290,19 @@ fn parse(mut t: Vec<Tok>, eqv: &mut HashMap<String, Vec<Tok>>) -> Res<(Vec<Strin
         comma(&mut i);
     }
     Ok((labels, Kind::Ins(name, ops)))
+}
+
+/// Parses the `:count` after a directive's value; 1 when there is none.
+fn repeat(t: &[Tok], i: &mut usize) -> Res<u32> {
+    if t.get(*i) != Some(&Tok::Sym(':')) {
+        return Ok(1);
+    }
+    *i += 1;
+    let n = expr(t, i)?;
+    match n.sym {
+        None if n.off > 0 && n.off <= 1 << 24 => Ok(n.off as u32),
+        _ => Err("repeat count must be a positive constant".into()),
+    }
 }
 
 /// Parses `($reg)`.
@@ -490,7 +502,7 @@ impl Asm {
             _ => {
                 for a in args {
                     let (v, count) = match a {
-                        Arg::Float(f) => (*f, 1),
+                        Arg::Float(f, n) => (*f, *n),
                         Arg::Val(e, n) if size >= 4 && d != ".word" => (self.val(e)? as f64, *n),
                         Arg::Val(e, n) => {
                             let v = self.val(e)?;
