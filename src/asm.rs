@@ -2,6 +2,7 @@
 
 use crate::cpu::Memory;
 use std::collections::HashMap;
+use std::path::Path;
 
 pub const TEXT_BASE: u32 = 0x0040_0000;
 pub const DATA_BASE: u32 = 0x1001_0000;
@@ -60,6 +61,17 @@ struct Stmt {
 }
 
 type Res<T> = Result<T, String>;
+
+/// Reads a source file. Many course files are not UTF-8, usually because of accents in
+/// comments: those are read as Latin-1, where every byte is a character. Drops a UTF-8 BOM.
+pub fn read_source(path: impl AsRef<Path>) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    Ok(match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes.iter().map(|&b| b as char).collect(),
+    })
+}
 
 pub fn assemble(src: &str, file: &str) -> Result<Program, Vec<String>> {
     let mut errors = Vec::new();
